@@ -171,3 +171,18 @@ Select **EvaTeam · Задачи** in the sidebar. After connecting your persona
 EvaDE shows **one task workspace**, not separate EvaTeam and local task pages. EvaTeam remains authoritative for task records. The UI fetches remote lists, stores idempotent per-user snapshots in `eva_task_cache`, refreshes the current person's selection automatically every three minutes (and the current list every minute), and can refresh all followed people on demand with **Синхронизировать**. Edits, creation and comments go directly to EvaTeam using the caller's own credential; the refreshed remote list then updates the cache. If a list request fails, the last cached list can be shown explicitly as *read-only / possibly stale* with no pending write queue or false success. Sync is bounded at 2000 tasks per person and reports when that limit was reached.
 
 **Important:** This is **not yet a completed migration of pre-existing local tasks**. The old `tasks`, `external_links` and `sync_outbox` records have not been reconciled with EvaTeam, and pushing them blindly may create duplicates or overwrite other people's changes. `GET /eva/sync/status` reports this gap; the UI shows a warning if existing local data is waiting for migration. Do not declare total bi-directional migration complete until unique remote IDs, conflict resolution, deletion semantics, and an auditable migration have been tested against the real EvaTeam instance. No automatic remote deletion is performed.
+
+### LDAPS with a pinned controller certificate
+
+If the issuer CA is unavailable, independently confirm the SHA-256 fingerprint
+with the directory operator before trusting the controller's single leaf PEM.
+Save it as dc.pem next to docker-compose.yml. In .env set EVADE_AD_HOST
+(certificate DNS name), EVADE_AD_IP, EVADE_AD_DOMAIN (UPN suffix), EVADE_AD_BASE
+(search DN) and EVADE_COOKIE_SECURE=true. Use HTTPS for the UI.
+
+    docker compose -f docker-compose.yml -f compose.ad-cert.yml up -d --build api web
+
+Keep both files in subsequent Compose commands. The overlay mounts dc.pem
+read-only and sets EVADE_AD_CERT, which takes precedence over EVADE_AD_CA.
+The API checks the TLS hostname, validity and exact certificate before bind.
+After renewal verify and replace dc.pem and force-recreate api with both files.

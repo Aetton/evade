@@ -1,0 +1,13 @@
+services:
+  api:
+    environment:
+      EVADE_AD_CERT: /run/evade/dc.pem
+    volumes:
+      - type: bind
+        source: ./dc.pem
+        target: /run/evade/dc.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    extra_hosts:
+      - "${EVADE_AD_HOST:?Set EVADE_AD_HOST}:${EVADE_AD_IP:?Set EVADE_AD_IP}"

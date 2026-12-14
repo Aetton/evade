@@ -1,7 +1,6 @@
 import os
 import re
 import secrets
-import ssl
 import time
 from collections import defaultdict, deque
 from threading import Lock
@@ -45,14 +44,15 @@ def denied():
 
 
 def directory(login, password):
-    from ldap3 import Server, Connection, Tls, NONE
+    from ldap3 import Server, Connection, NONE
+    from .ad_tls import ad_tls
     from ldap3.core.exceptions import LDAPException
     from ldap3.utils.conv import escape_filter_chars
     if not domain():
         raise HTTPException(503, "Доменный вход не настроен")
     upn = f"{login}@{domain()}"
     try:
-        tls = Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=os.getenv("EVADE_AD_CA") or None)
+        tls = ad_tls()
         server = Server(os.environ["EVADE_AD_HOST"], port=636, use_ssl=True,
                         tls=tls, connect_timeout=5, get_info=NONE)
         conn = Connection(server, user=upn, password=password, auto_referrals=False,
@@ -70,7 +70,7 @@ def directory(login, password):
             return "ad:" + guid.hex()
         finally:
             conn.unbind()
-    except (LDAPException, OSError, IndexError, KeyError) as exc:
+    except (LDAPException, OSError, IndexError, KeyError, ValueError) as exc:
         raise HTTPException(503, "Не удалось проверить учётку в AD") from exc
 
 
