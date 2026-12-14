@@ -33,12 +33,24 @@ export default function EvaTasks({ api, userId, personId, personName }: { api: A
     catch { return null; }
   });
   const [activePerson, setActivePerson] = useState("");
-  const [followed, setFollowed] = useState<string[]>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("evade:eva-team:" + userId) || "[]");
-      return Array.isArray(saved) ? saved.filter((v: unknown) => typeof v === "string") : [];
-    } catch { return []; }
-  });
+  const [followed, setFollowed] = useState<string[]>([]);
+  const [teamReady, setTeamReady] = useState(false);
+  const [teamSaving, setTeamSaving] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void api.request<{members:string[] | null}>("/me/team").then(async data => {
+      if (!active) return;
+      let members = data.members;
+      if (members === null) {
+        let saved: unknown;
+        try { saved = JSON.parse(localStorage.getItem("evade:eva-team:" + userId) || "[]"); } catch {}
+        members = Array.isArray(saved) ? saved.filter(id => typeof id === "string" && /^(Cmf)?Person:[a-zA-Z0-9_-]{1,100}$/.test(id)) : [];
+        if (members.length) await api.request("/me/team", "PUT", {members});
+      }
+      if (active) { setFollowed(members); setTeamReady(true); }
+    }).catch(err => { if (active) setError("Состав команды не загружен: " + String(err)); });
+    return () => {active = false;};
+  }, [api, userId]);
   const [teamSection, setTeamSection] = useState(false);
   const [teamNames, setTeamNames] = useState<Record<string,string>>(() => {
     try { return JSON.parse(localStorage.getItem("evade:team-names:"+userId) || "{}") || {}; }
@@ -90,7 +102,7 @@ export default function EvaTasks({ api, userId, personId, personName }: { api: A
   const shellRef = useRef<HTMLDivElement>(null);
   const gripRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (shellRef.current && gripRef.current) return bindInspector(shellRef.current, gripRef.current);
+    if (shellRef.current && gripRef.current) return bindInspector(shellRef.current, gripRef.current, userId);
   }, []);
   const [selected, setSelected] = useState("");
   const [task, setTask] = useState<Row | null>(null);
@@ -271,10 +283,6 @@ export default function EvaTasks({ api, userId, personId, personName }: { api: A
     else setPage({items: [], offset: 0, limit: 50, has_more: false});
   }, [activePerson, loadList]);
   useEffect(() => {
-    try { localStorage.setItem("evade:eva-team:" + userId, JSON.stringify(followed)); }
-    catch { /* Storage may be disabled. */ }
-  }, [userId, followed]);
-  useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedPeopleSearch(peopleSearch.trim()), 350);
     return () => window.clearTimeout(timer);
   }, [peopleSearch]);
@@ -323,10 +331,17 @@ export default function EvaTasks({ api, userId, personId, personName }: { api: A
     const el = e.currentTarget;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) void loadMorePeople();
   }
-  function toggleFollow(id: string) {
+  async function toggleFollow(id: string) {
+    if (!teamReady || teamSaving) return;
     if (id === self?.id) return;
     if(activePerson===id && followed.includes(id) && !canLeave())return;
-    setFollowed(current => current.includes(id) ? current.filter(v => v !== id) : [...current, id]);
+    const members = followed.includes(id) ? followed.filter(v => v !== id) : [...followed, id];
+    setTeamSaving(true);
+    try {
+      await api.request("/me/team", "PUT", {members});
+      setFollowed(members);
+    } catch (err) { setError("Не удалось сохранить команду: " + String(err)); return; }
+    finally { setTeamSaving(false); }
     if (activePerson === id && followed.includes(id)) setActivePerson(followed.find(v=>v!==id) || "");
     else if (!activePerson && !followed.includes(id)) setActivePerson(id);
   }
@@ -416,11 +431,11 @@ export default function EvaTasks({ api, userId, personId, personName }: { api: A
 
   const [board, setBoard] = useState(false);
   const [filter, setFilter] = useState("");
-  const [compact, setCompact] = useState(() => {try {return localStorage.getItem("evade:density")==="compact";} catch {return false;}});
-  const [theme, setTheme] = useState(() => {try {return localStorage.getItem("evade:theme") || "night";} catch {return "night";}});
+  const [compact, setCompact] = useState(() => {try {return localStorage.getItem("evade:density:"+userId)==="compact";} catch {return false;}});
+  const [theme, setTheme] = useState(() => {try {return localStorage.getItem("evade:theme:"+userId) || "night";} catch {return "night";}});
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    try { localStorage.setItem("evade:theme", theme); localStorage.setItem("evade:density", compact ? "compact" : "normal"); } catch {}
+    try { localStorage.setItem("evade:theme:"+userId, theme); localStorage.setItem("evade:density:"+userId, compact ? "compact" : "normal"); } catch {}
   }, [theme,compact]);
   const groups = groupEvaTasks(page.items);
   const groupedTasks = filter ? groups.filter(g => g.label===filter) : groups;
@@ -603,7 +618,7 @@ export default function EvaTasks({ api, userId, personId, personName }: { api: A
     {teamSection && <div className="eva-person-tabs">
       {followed.map(id => <button type="button" key={id} className={activePerson === id ? "active" : ""}
         onClick={() => {if(id===activePerson || canLeave())setActivePerson(id);}}><Users size={15}/>{nameFor(id)}</button>)}
-      <button type="button" className="eva-manage-people" aria-expanded={managePeople} onClick={() => setManagePeople(v => !v)}>
+      <button type="button" disabled={!teamReady} className="eva-manage-people" aria-expanded={managePeople} onClick={() => setManagePeople(v => !v)}>
         <Star size={15}/> {managePeople ? "Скрыть состав" : "Состав команды"}
       </button>
     </div>}
@@ -620,7 +635,7 @@ export default function EvaTasks({ api, userId, personId, personName }: { api: A
         {availablePeople.map((p, i) => {
           const id = val(p.id);
           return <label key={id || i}><input type="checkbox" checked={followed.includes(id)}
-            disabled={!id} onChange={() => {const label=val(p.login)||val(p.name);if(label)setTeamNames(prev=>({...prev,[id]:label}));toggleFollow(id);}}/>
+            disabled={teamSaving || !id} onChange={() => {const label=val(p.login)||val(p.name);if(label)setTeamNames(prev=>({...prev,[id]:label}));toggleFollow(id);}}/>
             <span>{val(p.name) || val(p.login) || id}<small>{val(p.login)}</small></span>
           </label>;
         })}

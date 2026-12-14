@@ -23,6 +23,10 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://evade:${POSTGRES_PASSWORD}@db:5432/evade
       EVADE_CORS_ORIGINS: http://localhost:1420,http://127.0.0.1:1420
+      EVADE_AD_HOST: ${EVADE_AD_HOST:-}
+      EVADE_AD_DOMAIN: ${EVADE_AD_DOMAIN:-}
+      EVADE_AD_BASE: ${EVADE_AD_BASE:-}
+      EVADE_AD_CA: ${EVADE_AD_CA:-}
       EVADE_CREDENTIAL_KEY: ${EVADE_CREDENTIAL_KEY:?Run 'just run' first}
       EVADE_EVA_URL: ${EVADE_EVA_URL:-}
       EVADE_CA_FILE: /var/lib/evade/certs/eva-ca.pem

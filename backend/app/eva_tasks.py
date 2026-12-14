@@ -165,8 +165,8 @@ def attach(user_dep, db_dep):
         cached = db.scalar(select(func.count(EvaTaskCache.id)).where(EvaTaskCache.user_id == user.id))
         # Old local tasks/outbox are NOT synchronized: display this explicitly,
         # never claim the database is fully reconciled when work remains.
-        legacy = db.scalar(select(func.count(Task.id)))
-        pending = db.scalar(select(func.count(SyncOutbox.id)).where(SyncOutbox.state == "pending"))
+        legacy = db.scalar(select(func.count(Task.id)).where(Task.created_by == user.id))
+        pending = db.scalar(select(func.count(SyncOutbox.id)).where(SyncOutbox.state == "pending", SyncOutbox.actor_id == user.id))
         return {"cached": cached or 0, "legacy_tasks": legacy or 0,
                 "legacy_outbox_pending": pending or 0, "mode": "remote_write_through"}
 

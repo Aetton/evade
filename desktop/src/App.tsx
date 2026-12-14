@@ -1,3 +1,4 @@
+import { AccountForm } from "./AccountForm";
 import EvaTasks from "./EvaTasks";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Api, User } from "./api";
@@ -12,7 +13,20 @@ function App() {
   const [api, setApi] = useState<Api | null>(null);
   const [restoringSession, setRestoringSession] = useState(true);
   const [server, setServer] = useState(API_URL);
-  const [localLogin, setLocalLogin] = useState(false);
+  const [provider, setProvider] = useState("local");
+  const [username, setUsername] = useState("");
+  const [domain, setDomain] = useState("");
+  const [ready, setReady] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setDomain("");
+    const timeout = setTimeout(() => {
+      void new Api(server).request<{domain?:string}>("/auth/providers")
+        .then(data => { if (active) setDomain(data.domain || ""); }).catch(() => {});
+    }, 350);
+    return () => {active = false; clearTimeout(timeout);};
+  }, [server]);
   const [token, setToken] = useState("");
   const [me, setMe] = useState<User | null>(null);
   const [error, setError] = useState("");
@@ -107,7 +121,9 @@ function App() {
   async function saveEvaToken(e: FormEvent) {
     e.preventDefault(); if (!api || !evaToken.trim()) return;
     setSettingsBusy(true); setSettingsError("");
-    try { await api.setEvaToken(evaToken.trim()); setEvaToken(""); await refreshSettings(api); }
+    try { await api.setEvaToken(evaToken.trim()); setEvaToken("");
+      try { localStorage.removeItem("evade:eva-self:" + me?.id); } catch {}
+      setRevision(v=>v+1); await refreshSettings(api); }
     catch (e) { setSettingsError(String(e)); }
     finally { setSettingsBusy(false); }
   }
@@ -148,28 +164,47 @@ function App() {
     let cancelled = false;
     const client = new Api(API_URL);
     void client.me().then(user => {
-      if (!cancelled) { setMe(user); setApi(client); }
+      if (!cancelled) { client.userId = user.id; setMe(user); setApi(client); }
     }).catch(() => { /* No session. */ })
       .finally(() => { if (!cancelled) setRestoringSession(false); });
     return () => { cancelled = true; };
   }, []);
 
+  useEffect(() => {
+    if (!api) return;
+    let active = true;
+    void api.evaConnection().then(connection => {
+      if (!active) return;
+      setEvaConnected(connection.connected);
+      setEvaConfigured(connection.configured);
+      setEvaEndpointConfigured(connection.endpoint_configured);
+      setReady(true);
+    }).catch(err => { if (active) {setSettingsError(String(err)); setReady(true);} });
+    return () => {active = false;};
+  }, [api]);
+
   async function logout() {
     if (api && !isTauri() && new URL(api.baseUrl).origin === window.location.origin) {
       try { await api.closeSession(); } catch { /* Clear local state anyway. */ }
     }
+    setReady(false); setEvaConnected(false); setEvaToken(""); setSettingsError("");
+    setEvaTestResult(""); setUsername(""); setToken(""); setError("");
+    setPinFile(null); setCaFile(null); setPinStatus(null); setCaStatus(null); setCaMessage("");
     setApi(null); setMe(null); setShowSettings(false);
   }
   async function login(e: FormEvent) {
     e.preventDefault(); setBusy(true); setError("");
     try {
-      const entered = new Api(server, token.trim());
-      const result = localLogin ? null : await entered.request<{user: User; session: string}>("/auth/eva-login", "POST");
+      if (provider === "ad" && (!server.startsWith("https://") || (!isTauri() && !window.isSecureContext))) {
+        throw new Error("Для входа в домен открой EvaDE через HTTPS");
+      }
+      const entered = new Api(server, provider === "token" ? token.trim() : "");
+      const result = provider === "token" ? null : await entered.request<{user: User; session: string}>("/auth/login/" + provider, "POST", {login: username, password: token});
       const bearer = result ? new Api(server, result.session) : entered;
       const user = result?.user ?? await bearer.me();
       const sameOrigin = !isTauri() && new URL(server).origin === window.location.origin;
       if (sameOrigin) await bearer.openSession();
-      setApi(sameOrigin ? new Api(server) : bearer);
+      bearer.userId = user.id; setApi(sameOrigin ? new Api(server, "", user.id) : bearer);
       setMe(user); setToken("");
     } catch (err) { setError(String(err)); }
     finally { setBusy(false); }
@@ -179,9 +214,14 @@ function App() {
   if (!api) return <div className="login-wrap"><form className="login card" onSubmit={login}>
     <div className="brand brand-large"><span className="brand-icon"><img width="32" height="32" src="/favicon.svg" alt=""/></span><span>Eva<span className="brand-accent">DE</span></span></div>
     <p className="muted">Eva Desktop Edition. Из Рая выгнали. Зато задачи открываются.</p>
-    <label>Адрес EvaDE<input type="url" required value={server} onChange={e => setServer(e.target.value)} placeholder="http://localhost:8000"/></label>
-    <label>{localLogin ? "Персональный токен EvaDE" : "API-токен EvaTeam"}<input required type="password" value={token} onChange={e => setToken(e.target.value)} placeholder="Вставь свой токен"/></label>
-    <label><input type="checkbox" checked={localLogin} onChange={e=>{setLocalLogin(e.target.checked);setToken("");}}/> Вход по локальному токену EvaDE</label>
+    <label>Адрес EvaDE<input type="url" required value={server} onChange={e => {setProvider("local"); setToken(""); setServer(e.target.value);}} placeholder="http://localhost:8000"/></label>
+    <label>Способ входа<select value={provider} onChange={e=>{setProvider(e.target.value); setToken(""); setError("");}}>
+      <option value="local">Логин и пароль EvaDE</option>
+      {domain && <option value="ad">Домен · {domain}</option>}
+      <option value="token">Служебный токен EvaDE</option>
+    </select></label>
+    {provider !== "token" && <label>Логин{provider === "ad" && " без @" + domain}<input required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)}/></label>}
+    <label>{provider === "token" ? "Токен EvaDE" : "Пароль"}<input required type="password" autoComplete={provider === "token" ? "off" : "current-password"} value={token} onChange={e=>setToken(e.target.value)}/></label>
     <button className="primary" disabled={busy}>{busy ? "Подключаемся…" : "Войти"} <ArrowRight size={16}/></button>
     {error && <p className="error">{error}</p>}
     <small className="muted">Веб-версия сохраняет вход на 30 дней. Для доступа по сети используй HTTPS.</small>
@@ -198,7 +238,15 @@ function App() {
         <div className="profile"><span className="avatar">{me?.name.slice(0, 1).toUpperCase()}</span><span className="profile-name">{me?.name}{me?.is_admin && <small id="eva-profile-identity" style={{display:"block",whiteSpace:"normal",overflowWrap:"anywhere"}}/>}</span><button title="Выйти" onClick={() => void logout()}><LogOut size={16}/></button></div>
       </div>
     </aside>
-    <main className="workspace"><EvaTasks api={api} userId={me?.id || ""} personId={me?.eva_person_id} personName={me?.name}/></main>
+    <main className="workspace">{!ready ? <p>Проверяем подключение…</p> : !evaConnected ?
+      <div className="login-wrap"><form className="login card" onSubmit={saveEvaToken}>
+        <h2>Подключить EvaTeam</h2>
+        <p className="muted">{me?.name}, укажи личный ключ. При следующем входе он подставится автоматически.</p>
+        <label>API-ключ EvaTeam<input required minLength={8} type="password" autoComplete="off" value={evaToken} onChange={e=>setEvaToken(e.target.value)}/></label>
+        {(!evaConfigured || !evaEndpointConfigured) && <p>Попроси администратора проверить настройки EvaTeam на сервере.</p>}
+        {settingsError && <p role="alert">{settingsError}</p>}
+        <button className="primary" disabled={settingsBusy || !evaConfigured || !evaEndpointConfigured}>Подключить</button>
+      </form></div> : <EvaTasks key={revision} api={api} userId={me?.id || ""} personId={me?.eva_person_id} personName={me?.name}/>}</main>
     {showSettings && <div className="settings-backdrop" onClick={() => setShowSettings(false)}><section className="settings-panel card" onClick={e => e.stopPropagation()}>
       <div className="section-title"><h2>Настройки EvaDE</h2><button onClick={() => setShowSettings(false)} aria-label="Закрыть"><X size={18}/></button></div>
       <div className="detail-section"><p className="muted">Учётная запись: {me?.name} · Роль: {me?.is_admin ? "Администратор" : "Пользователь"}</p></div>
@@ -214,6 +262,7 @@ function App() {
         {!evaEndpointConfigured && <p className="muted">Администратор ещё не указал EVADE_EVA_URL.</p>}
         <p className="muted">Ключ хранится на сервере зашифрованным. Проверка выполняет безопасный запрос CmfTask.list. Это не проверка всех прав пользователя.</p>
       </div>
+      {me?.is_admin && <><AccountForm api={api}/><AccountForm api={api} own/></>}
       {me?.is_admin && <div className="detail-section"><h3>Администратор · CA EvaTeam</h3>
         <p className="muted">Дополнительные доверенные CA применяются только при соединении EvaDE с EvaTeam. Проверка TLS остаётся включённой.</p>
         <p className="muted">{caStatus?.installed ? `Установлен CA (сертификатов: ${caStatus.certificates ?? "неизвестно"}).` : "Дополнительный CA не установлен."} {caStatus?.warning || ""}</p>

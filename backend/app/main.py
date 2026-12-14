@@ -15,7 +15,8 @@ from .credentials import store as store_eva_credential, retrieve as retrieve_eva
 from .eva_client import EvaError, probe as probe_eva
 from .ca_store import CertificateError, install as install_ca, remove as remove_ca, status as ca_status, MAX_PEM_BYTES
 from . import web_session
-from . import pin_store
+from . import pin_store, accounts
+from .models import Team
 
 STATUSES = ("new", "in_progress", "review", "done")
 
@@ -27,7 +28,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="EvaDE Task Core", version="0.1.0", lifespan=lifespan)
 allowed_origins = os.environ.get("EVADE_CORS_ORIGINS", "http://localhost:1420").split(",")
-app.add_middleware(CORSMiddleware, allow_origins=allowed_origins, allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"])
+app.add_middleware(CORSMiddleware, allow_origins=allowed_origins, allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type", "X-EvaDE-User"])
 
 def db_session():
     with SessionLocal() as db:
@@ -60,6 +61,8 @@ def current_user(request: Request, authorization: str | None = Header(default=No
     user = web_session.verify(cookie, lambda user_id: db.get(User, user_id))
     if user is None:
         raise HTTPException(401, "Session expired or invalid")
+    if request.headers.get("x-evade-user", user.id) != user.id:
+        raise HTTPException(409, "Аккаунт сменился в другой вкладке. Обнови страницу.")
     # A cookie authenticates automatically; reject cross-origin state changes.
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         from urllib.parse import urlsplit
@@ -73,38 +76,37 @@ def current_user(request: Request, authorization: str | None = Header(default=No
     return user
 
 
-@app.post("/auth/eva-login")
-def eva_login(authorization: str | None = Header(default=None), db: Session = Depends(db_session)):
-    from .eva_tasks import resolve_identity
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(401, "Требуется API-токен EvaTeam")
-    key = authorization[7:].strip()
-    if not key or len(key) > 8192:
-        raise HTTPException(401, "Некорректный API-токен EvaTeam")
-    profile = resolve_identity(key)
-    if not profile["id"]:
-        raise HTTPException(403, "EvaTeam не подтвердила владельца токена через User.getCurrentUser")
-    endpoint = os.environ["EVADE_EVA_URL"].rstrip("/")
-    query = select(EvaIdentity).where(EvaIdentity.endpoint == endpoint, EvaIdentity.person_id == profile["id"])
-    for attempt in range(2):
-        identity = db.scalar(query)
-        if identity is None:
-            user = User(name=str(profile["name"])[:120], token_hash=secrets.token_hex(32), is_admin=False)
-            db.add(user)
-            db.flush()
-            db.add(EvaIdentity(user_id=user.id, endpoint=endpoint, person_id=profile["id"]))
-        else:
-            user = db.get(User, identity.user_id)
-            user.name = str(profile["name"])[:120]
-        try:
-            store_eva_credential(db, user.id, key)
-            db.commit()
-            break
-        except IntegrityError:
-            db.rollback()
-            if attempt:
-                raise
+
+@app.get("/auth/providers")
+def providers():
+    return {"domain": accounts.domain()}
+
+
+@app.post("/auth/login/{provider}")
+def sign_in(provider: Literal["local", "ad"], payload: accounts.Credentials, db: Session = Depends(db_session)):
+    user = accounts.authenticate(db, payload, provider)
     return {"user": as_user(user), "session": "session." + web_session.create(user)}
+
+
+@app.get("/me/team")
+def get_team(db: Session = Depends(db_session), user: User = Depends(current_user)):
+    team = db.get(Team, user.id)
+    return {"members": team.members if team else None}
+
+
+class Members(BaseModel):
+    members: list[str] = Field(max_length=500)
+
+
+@app.put("/me/team")
+def save_team(payload: Members, db: Session = Depends(db_session), user: User = Depends(current_user)):
+    from .eva_tasks import PERSON_ID
+    if not all(PERSON_ID.fullmatch(member) for member in payload.members):
+        raise HTTPException(422, "Некорректный ID сотрудника")
+    db.merge(Team(user_id=user.id, members=list(dict.fromkeys(payload.members))))
+    db.commit()
+    return {"ok": True}
+
 
 @app.post("/auth/session")
 def create_web_session(response: Response, user: User = Depends(current_user)):
@@ -130,6 +132,16 @@ def admin_user(user: User = Depends(current_user)) -> User:
     if not user.is_admin:
         raise HTTPException(403, "Administrator access required")
     return user
+
+@app.post("/admin/accounts", status_code=201)
+def add_account(payload: accounts.Credentials, db: Session = Depends(db_session), admin: User = Depends(admin_user)):
+    return as_user(accounts.create_local(db, payload))
+
+
+@app.post("/me/password", status_code=201)
+def enable_password(payload: accounts.Credentials, db: Session = Depends(db_session), user: User = Depends(current_user)):
+    return as_user(accounts.create_local(db, payload, user))
+
 
 class CaBundleIn(BaseModel):
     pem: str = Field(min_length=1, max_length=MAX_PEM_BYTES)
@@ -206,6 +218,11 @@ def set_eva_connection(payload: EvaTokenIn, db: Session = Depends(db_session), u
         if (identity.endpoint != os.environ.get("EVADE_EVA_URL", "").rstrip("/") or
                 resolve_identity(payload.token)["id"] != identity.person_id):
             raise HTTPException(403, "Токен принадлежит другой учётной записи EvaTeam")
+    try:
+        probe_eva(payload.token)
+    except EvaError as exc:
+        raise HTTPException(exc.status, "EvaTeam не подтвердила доступ к задачам") from exc
+    db.query(EvaTaskCache).filter_by(user_id=user.id).delete()
     store_eva_credential(db, user.id, payload.token)
     db.commit()
     return {"connected": True}
@@ -305,15 +322,15 @@ def me(user: User = Depends(current_user)):
     return as_user(user)
 
 @app.get("/users")
-def users(db: Session = Depends(db_session), _: User = Depends(current_user)):
+def users(db: Session = Depends(db_session), _: User = Depends(admin_user)):
     return [as_user(u) for u in db.scalars(select(User).order_by(User.name))]
 
 @app.get("/projects")
-def projects(db: Session = Depends(db_session), _: User = Depends(current_user)):
+def projects(db: Session = Depends(db_session), _: User = Depends(admin_user)):
     return [{"id": p.id, "name": p.name} for p in db.scalars(select(Project).order_by(Project.name))]
 
 @app.post("/projects", status_code=201)
-def create_project(payload: ProjectIn, db: Session = Depends(db_session), user: User = Depends(current_user)):
+def create_project(payload: ProjectIn, db: Session = Depends(db_session), user: User = Depends(admin_user)):
     p = Project(name=payload.name)
     db.add(p)
     db.commit()
@@ -329,7 +346,7 @@ def tasks(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: Session = Depends(db_session),
-    _: User = Depends(current_user),
+    _: User = Depends(admin_user),
 ):
     stmt = select(Task)
     if project_id:
@@ -343,11 +360,11 @@ def tasks(
     return [as_task(t) for t in db.scalars(stmt.order_by(Task.updated_at.desc()).limit(limit).offset(offset))]
 
 @app.get("/tasks/{task_id}")
-def get_task(task_id: str, db: Session = Depends(db_session), _: User = Depends(current_user)):
+def get_task(task_id: str, db: Session = Depends(db_session), _: User = Depends(admin_user)):
     return as_task(task_or_404(db, task_id))
 
 @app.post("/tasks", status_code=201)
-def create_task(payload: TaskIn, db: Session = Depends(db_session), user: User = Depends(current_user)):
+def create_task(payload: TaskIn, db: Session = Depends(db_session), user: User = Depends(admin_user)):
     validate_links(db, payload.project_id, payload.parent_id, payload.assignee_id)
     task = Task(**payload.model_dump(), created_by=user.id)
     db.add(task)
@@ -358,7 +375,7 @@ def create_task(payload: TaskIn, db: Session = Depends(db_session), user: User =
     return as_task(task)
 
 @app.patch("/tasks/{task_id}")
-def update_task(task_id: str, payload: TaskPatch, db: Session = Depends(db_session), user: User = Depends(current_user)):
+def update_task(task_id: str, payload: TaskPatch, db: Session = Depends(db_session), user: User = Depends(admin_user)):
     task = task_or_404(db, task_id)
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
@@ -374,12 +391,12 @@ def update_task(task_id: str, payload: TaskPatch, db: Session = Depends(db_sessi
     return as_task(task)
 
 @app.get("/tasks/{task_id}/comments")
-def comments(task_id: str, db: Session = Depends(db_session), _: User = Depends(current_user)):
+def comments(task_id: str, db: Session = Depends(db_session), _: User = Depends(admin_user)):
     task_or_404(db, task_id)
     return [as_comment(c) for c in db.scalars(select(Comment).where(Comment.task_id == task_id).order_by(Comment.created_at))]
 
 @app.post("/tasks/{task_id}/comments", status_code=201)
-def add_comment(task_id: str, payload: CommentIn, db: Session = Depends(db_session), user: User = Depends(current_user)):
+def add_comment(task_id: str, payload: CommentIn, db: Session = Depends(db_session), user: User = Depends(admin_user)):
     task_or_404(db, task_id)
     c = Comment(task_id=task_id, author_id=user.id, body=payload.body)
     db.add(c)
@@ -390,7 +407,7 @@ def add_comment(task_id: str, payload: CommentIn, db: Session = Depends(db_sessi
     return as_comment(c)
 
 @app.get("/tasks/{task_id}/activity")
-def activity(task_id: str, db: Session = Depends(db_session), _: User = Depends(current_user)):
+def activity(task_id: str, db: Session = Depends(db_session), _: User = Depends(admin_user)):
     task_or_404(db, task_id)
     return [{"id": a.id, "actor_id": a.actor_id, "kind": a.kind, "detail": a.detail, "created_at": a.created_at} for a in db.scalars(select(Activity).where(Activity.task_id == task_id).order_by(Activity.created_at))]
 

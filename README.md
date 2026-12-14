@@ -48,7 +48,21 @@ npm install
 npm run tauri dev
 ```
 
-Enter the EvaDE API address and your personal **EvaTeam API token**. EvaDE asks the configured upstream for the token owner, then creates or updates a non-admin local profile keyed by upstream endpoint and Person ID. Configure EVADE_EVA_URL and EVADE_CREDENTIAL_KEY first. If the upstream cannot identify the owner, sign-in fails. Existing EvaDE users and bootstrap administrators can select local-token login. Same-origin web sessions survive refresh; the desktop session token stays in memory.
+Sign in with a local EvaDE login and password. Use the bootstrap EvaDE token via «Служебный токен EvaDE» to open Settings and create users or attach a password to the administrator. Local passwords use Argon2id. Use HTTPS and set EVADE_COOKIE_SECURE=true for network deployments. Never submit passwords over plain HTTP.
+
+On first sign-in, supply a personal EvaTeam API key. The server checks CmfTask.list and encrypts the key per account. If User.getCurrentUser cannot identify a person, select yourself manually. The team is stored by EvaDE user ID. Browser preferences are separate per user and device. An existing locally saved team is imported on first load for that same user ID.
+
+**Upgrade:** API keys no longer sign users into EvaDE. To preserve an existing profile, verify its owner and use its UUID before creating a new login. Run `docker compose exec db psql -U evade -d evade -c 'SELECT id,name,is_admin FROM users'`, then `docker compose exec api python create_user.py --link-login USER_UUID LOGIN` and enter a password interactively. There is no automatic matching by display name. Legacy shared local project/task endpoints are now admin-only.
+
+**Optional Active Directory:** configure the following in .env and recreate api. Use the AD DNS hostname with a valid LDAPS certificate on port 636. For a private CA, mount its PEM read-only inside api and set EVADE_AD_CA to that container path. Serve the web UI over HTTPS. Restrict BASE to eligible users. Enter the UPN prefix only. The first successful bind and directory lookup creates a separate non-admin account keyed by objectGUID. Domain passwords are never saved. Existing sessions remain valid until expiry or revocation.
+
+```dotenv
+EVADE_AD_HOST=dc01.example.org
+EVADE_AD_DOMAIN=example.org
+EVADE_AD_BASE=OU=Employees,DC=example,DC=org
+EVADE_COOKIE_SECURE=true
+```
+
 
 For browser-only UI development (same React application):
 

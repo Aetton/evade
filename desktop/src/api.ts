@@ -11,16 +11,16 @@ export type Comment = { id: string; task_id: string; author_id: string; body: st
 export type Activity = { id: string; actor_id: string | null; kind: string; detail: Record<string, unknown>; created_at: string };
 
 export class Api {
-  constructor(public baseUrl: string, private token = "") {}
+  constructor(public baseUrl: string, private token = "", public userId = "") {}
   async request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
     const response = await fetch(this.baseUrl.replace(/\/$/, "") + path, {
       method,
-      headers: { ...(this.token ? { Authorization: "Bearer " + this.token } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+      headers: { ...(this.userId ? {"X-EvaDE-User": this.userId} : {}), ...(this.token ? { Authorization: "Bearer " + this.token } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     if (!response.ok) {
       let detail = response.statusText;
-      try { const data = await response.json(); detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail); } catch { /* no json */ }
+      try { const data = await response.json(); detail = typeof data.detail === "string" ? data.detail : "Проверь введённые данные"; } catch { /* no json */ }
       throw new Error(response.status + ": " + detail);
     }
     if (response.status === 204) return undefined as T;

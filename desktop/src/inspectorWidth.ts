@@ -1,5 +1,5 @@
-export function bindInspector(root: HTMLElement, handle: HTMLElement) {
-  const key = "evade:inspector-width";
+export function bindInspector(root: HTMLElement, handle: HTMLElement, userId = "") {
+  const key = "evade:inspector-width:" + userId;
   let preferred = 450;
   try {
     const stored = Number(localStorage.getItem(key));

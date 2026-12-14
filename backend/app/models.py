@@ -103,3 +103,16 @@ class EvaTaskCache(Base):
     responsible_id: Mapped[str | None] = mapped_column(String(255), index=True)
     snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Account(Base):
+    __tablename__ = "account_logins"
+    principal: Mapped[str] = mapped_column(String(256), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), unique=True)
+    password_hash: Mapped[str | None] = mapped_column(Text)
+
+
+class Team(Base):
+    __tablename__ = "personal_teams"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    members: Mapped[list[str]] = mapped_column(JSON)
