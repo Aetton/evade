@@ -217,10 +217,11 @@ function App() {
     <label>Адрес EvaDE<input type="url" required value={server} onChange={e => {setProvider("local"); setToken(""); setServer(e.target.value);}} placeholder="http://localhost:8000"/></label>
     <label>Способ входа<select value={provider} onChange={e=>{setProvider(e.target.value); setToken(""); setError("");}}>
       <option value="local">Логин и пароль EvaDE</option>
-      {domain && <option value="ad">Домен · {domain}</option>}
+      {domain && <option value="ad">Доменная учётка (AD)</option>}
       <option value="token">Служебный токен EvaDE</option>
     </select></label>
-    {provider !== "token" && <label>Логин{provider === "ad" && " без @" + domain}<input required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)}/></label>}
+    {provider === "ad" && <small className="muted">Укажи полный логин, например user@domain. Домен автоматически не добавляется.</small>}
+    {provider !== "token" && <label>Логин<input placeholder={provider === "ad" ? "user@domain, DOMAIN\\user или user" : undefined} required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)}/></label>}
     <label>{provider === "token" ? "Токен EvaDE" : "Пароль"}<input required type="password" autoComplete={provider === "token" ? "off" : "current-password"} value={token} onChange={e=>setToken(e.target.value)}/></label>
     <button className="primary" disabled={busy}>{busy ? "Подключаемся…" : "Войти"} <ArrowRight size={16}/></button>
     {error && <p className="error">{error}</p>}

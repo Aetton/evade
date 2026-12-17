@@ -23,10 +23,16 @@ class Credentials(BaseModel):
     login: str
     password: SecretStr
 
-    def unpack(self):
+    def unpack(self, ad=False):
         login = self.login.strip().lower()
         password = self.password.get_secret_value()
-        if not re.fullmatch(r"[a-z0-9_][a-z0-9_.-]{0,63}", login):
+        if ad:
+            login = self.login.strip()
+            name = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}"
+            suffix = r"[A-Za-z0-9][A-Za-z0-9.-]{0,189}"
+            if not re.fullmatch(rf"(?:{name}(?:@{suffix})?|{name}\\{name})", login):
+                raise HTTPException(422, r"Укажи логин, user@domain или DOMAIN\user")
+        elif not re.fullmatch(r"[a-z0-9_][a-z0-9_.-]{0,63}", login):
             raise HTTPException(422, "Логин без домена, латиницей, до 64 символов")
         if not password or len(password) > 256 or "\0" in password:
             raise HTTPException(422, "Некорректная длина пароля")
@@ -34,8 +40,8 @@ class Credentials(BaseModel):
 
 
 def domain():
-    if all(os.getenv("EVADE_AD_" + key) for key in ("HOST", "DOMAIN", "BASE")):
-        return os.environ["EVADE_AD_DOMAIN"]
+    if all(os.getenv("EVADE_AD_" + key) for key in ("HOST", "BASE")):
+        return os.getenv("EVADE_AD_DOMAIN") or "AD"
     return None
 
 
@@ -50,20 +56,33 @@ def directory(login, password):
     from ldap3.utils.conv import escape_filter_chars
     if not domain():
         raise HTTPException(503, "Доменный вход не настроен")
-    upn = f"{login}@{domain()}"
     try:
         tls = ad_tls()
         server = Server(os.environ["EVADE_AD_HOST"], port=636, use_ssl=True,
                         tls=tls, connect_timeout=5, get_info=NONE)
-        conn = Connection(server, user=upn, password=password, auto_referrals=False,
+        conn = Connection(server, user=login, password=password, auto_referrals=False,
                           receive_timeout=6, read_only=True)
         try:
             if not conn.bind():
                 raise denied()
-            query = f"(&(objectCategory=person)(objectClass=user)(userPrincipalName={escape_filter_chars(upn)}))"
-            conn.search(os.environ["EVADE_AD_BASE"], query, attributes=["objectGUID"], size_limit=2)
-            if len(conn.entries) != 1:
-                raise denied()
+            if "@" in login:
+                match = f"userPrincipalName={escape_filter_chars(login)}"
+            else:
+                # Match the authenticated principal, never an arbitrary short name
+                # supplied with a different domain.
+                identity = conn.extend.standard.who_am_i()
+                if not identity or not identity.startswith("u:"):
+                    raise HTTPException(403, "AD не подтвердил имя. Введи полный user@domain")
+                principal = identity[2:]
+                if "\\" in login and principal.casefold() != login.casefold():
+                    raise denied()
+                sam = principal.split("\\")[-1]
+                if sam.casefold() != login.split("\\")[-1].casefold():
+                    raise denied()
+                match = f"sAMAccountName={escape_filter_chars(sam)}"
+            query = f"(&(objectCategory=person)(objectClass=user)({match}))"
+            if not conn.search(os.environ["EVADE_AD_BASE"], query, attributes=["objectGUID"], size_limit=2) or len(conn.entries) != 1:
+                raise HTTPException(403, "Вход в AD прошёл, но профиль не найден однозначно. Проверь UPN и Base DN")
             guid = conn.entries[0]["objectGUID"].raw_values[0]
             if len(guid) != 16:
                 raise denied()
@@ -96,8 +115,8 @@ def create_local(db, payload, user=None):
 
 
 def authenticate(db, payload, provider):
-    login, password = payload.unpack()
-    key = (provider, login)
+    login, password = payload.unpack(ad=provider == "ad")
+    key = (provider, login.split("@")[0].split("\\")[-1].casefold())
     now = time.monotonic()
     with lock:
         for name in list(attempts):
@@ -109,7 +128,7 @@ def authenticate(db, payload, provider):
     if provider == "ad":
         principal = directory(login, password)
         row = db.get(Account, principal)
-        user = db.get(User, row.user_id) if row else provision(db, principal, login)
+        user = db.get(User, row.user_id) if row else provision(db, principal, login[:120])
     else:
         row = db.get(Account, "local:" + login)
         try:

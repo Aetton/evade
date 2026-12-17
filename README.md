@@ -54,7 +54,7 @@ On first sign-in, supply a personal EvaTeam API key. The server checks CmfTask.l
 
 **Upgrade:** API keys no longer sign users into EvaDE. To preserve an existing profile, verify its owner and use its UUID before creating a new login. Run `docker compose exec db psql -U evade -d evade -c 'SELECT id,name,is_admin FROM users'`, then `docker compose exec api python create_user.py --link-login USER_UUID LOGIN` and enter a password interactively. There is no automatic matching by display name. Legacy shared local project/task endpoints are now admin-only.
 
-**Optional Active Directory:** configure the following in .env and recreate api. Use the AD DNS hostname with a valid LDAPS certificate on port 636. For a private CA, mount its PEM read-only inside api and set EVADE_AD_CA to that container path. Serve the web UI over HTTPS. Restrict BASE to eligible users. Enter the UPN prefix only. The first successful bind and directory lookup creates a separate non-admin account keyed by objectGUID. Domain passwords are never saved. Existing sessions remain valid until expiry or revocation.
+**Optional Active Directory:** configure the following in .env and recreate api. Use the AD DNS hostname with a valid LDAPS certificate on port 636. For a private CA, mount its PEM read-only inside api and set EVADE_AD_CA to that container path. Serve the web UI over HTTPS. Restrict BASE to eligible users. Enter the full UPN. EvaDE passes the login unchanged. Short and DOMAIN\user logins require LDAP Who Am I support. EVADE_AD_DOMAIN is optional and is never appended. The first successful bind and directory lookup creates a separate non-admin account keyed by objectGUID. Domain passwords are never saved. Existing sessions remain valid until expiry or revocation.
 
 ```dotenv
 EVADE_AD_HOST=dc01.example.org
@@ -177,7 +177,7 @@ EvaDE shows **one task workspace**, not separate EvaTeam and local task pages. E
 If the issuer CA is unavailable, independently confirm the SHA-256 fingerprint
 with the directory operator before trusting the controller's single leaf PEM.
 Save it as dc.pem next to docker-compose.yml. In .env set EVADE_AD_HOST
-(certificate DNS name), EVADE_AD_IP, EVADE_AD_DOMAIN (UPN suffix), EVADE_AD_BASE
+(certificate DNS name), EVADE_AD_IP, EVADE_AD_BASE
 (search DN) and EVADE_COOKIE_SECURE=true. Use HTTPS for the UI.
 
     docker compose -f docker-compose.yml -f compose.ad-cert.yml up -d --build api web
