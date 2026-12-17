@@ -54,9 +54,10 @@ s = re.sub(r"(?m)^.* # evade-ad-managed\n", "", s)
 def insert(section, line):
     global s
     title = f"    {section}:\n"
-    if s.count(title) != 1:
+    api = re.search(r"(?ms)^  api:\n.*?(?=^  \S|\Z)", s)
+    if not api or api.group().count(title) != 1:
         raise SystemExit(f"Ожидалась одна секция {section} в override")
-    s = s.replace(title, title + "      " + line + " # evade-ad-managed\n")
+    s = s[:api.start()] + api.group().replace(title, title + "      " + line + " # evade-ad-managed\n") + s[api.end():]
 if host in s or "EVADE_AD_CERT:" in s or "/run/evade/dc.pem" in s:
     raise SystemExit("В override уже есть ручные настройки контроллера. Проверь их.")
 insert("extra_hosts", f'- "{host}:{ip}"')
